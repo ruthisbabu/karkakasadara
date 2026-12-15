@@ -1,0 +1,121 @@
+# G1 Mains — builds the Android APK and publishes the website to GitHub Pages.
+# Put this file at .github/workflows/build.yml and g1mains-project.zip at the repository root.
+name: Build website and Android app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: g1mains
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.prep.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack project
+        id: prep
+        run: |
+          mkdir -p work
+          if [ -f g1mains-project.zip ]; then
+            unzip -q -o g1mains-project.zip -d work
+          elif [ -d site ] && [ -d android ]; then
+            cp -r site android work/
+          fi
+          if [ -d work/site ] && [ -d work/android ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::g1mains-project.zip கிடைக்கவில்லை — repository-இன் முதன்மை இடத்தில் பதிவேற்றவும்."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply your settings (optional repository variables)
+        if: steps.prep.outputs.ready == 'true'
+        env:
+          G1_PROXY_URL: ${{ vars.G1_PROXY_URL }}
+          G1_ACCESS_CODE: ${{ vars.G1_ACCESS_CODE }}
+          G1_CONTACT_EMAIL: ${{ vars.G1_CONTACT_EMAIL }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          clean = lambda v: ''.join(c for c in (v or '').strip() if c not in '\'"<>\\`')
+          rep = {
+              '__G1_PROXY__': clean(os.environ.get('G1_PROXY_URL')),
+              '__G1_CODE__': clean(os.environ.get('G1_ACCESS_CODE')),
+              '__G1_CONTACT__': clean(os.environ.get('G1_CONTACT_EMAIL')) or 'app வழங்குபவரைத் தொடர்பு கொள்ளவும்',
+          }
+          for p in ['work/site/app/index.html', 'work/site/privacy.html']:
+              f = pathlib.Path(p)
+              s = f.read_text(encoding='utf-8')
+              for k, v in rep.items():
+                  if v or k == '__G1_CONTACT__':
+                      s = s.replace(k, v)
+              f.write_text(s, encoding='utf-8')
+          PY
+          rm -rf work/android/app/src/main/assets/www
+          mkdir -p work/android/app/src/main/assets/www
+          cp -r work/site/app/. work/android/app/src/main/assets/www/
+
+      - uses: actions/setup-java@v4
+        if: steps.prep.outputs.ready == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        if: steps.prep.outputs.ready == 'true'
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.prep.outputs.ready == 'true'
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Build APK
+        if: steps.prep.outputs.ready == 'true'
+        working-directory: work/android
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Put the APK on the website
+        if: steps.prep.outputs.ready == 'true'
+        run: |
+          mkdir -p work/site/download
+          cp work/android/app/build/outputs/apk/release/app-release.apk work/site/download/G1Mains.apk
+          ls -la work/site/download
+
+      - name: Save APK as a download
+        if: steps.prep.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: G1Mains-apk
+          path: work/site/download/G1Mains.apk
+
+      - uses: actions/configure-pages@v5
+        if: steps.prep.outputs.ready == 'true'
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.prep.outputs.ready == 'true'
+        with:
+          path: work/site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+        
